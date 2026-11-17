@@ -1,4 +1,5 @@
 Manifest.toml
+!experiments/extreme-case/Manifest.toml
 
 *.jl.cov
 *.jl.*.cov

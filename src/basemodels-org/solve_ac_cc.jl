@@ -13,7 +13,7 @@ using Printf
 # Include util_cc.jl before calling this function.
 # The caller supplies a fresh model and the prepared bounds and tolerances.
 # Baseline comparison and user inputs belong in the test file.
-function solve_model_ccac!(model, ref, uncertainty, bus_bounds, bus_epsilon)
+function solve_model_ccac!(model, ref, uncertainty, bus_bounds, bus_epsilon; system_reserve_bounds=nothing)
     uncertain_buses = group_uncertain_components(ref, uncertainty)
 
     # Bus voltage angles and magnitudes.
@@ -175,17 +175,18 @@ from_idx = Dict(arc[1] => arc for arc in ref[:arcs_from_dc])
         loads = [ref[:load][id] for id in ref[:bus_loads][i]]
         shunts = [ref[:shunt][id] for id in ref[:bus_shunts][i]]
 
-        # Only the active balance is replaced at uncertain buses.
-        if !haskey(uncertain_buses, i)
-            # Active power balance.
-            @constraint(model,
-                sum(p[a] for a in ref[:bus_arcs][i]; init = 0.0) +
-                sum(p_dc[a] for a in ref[:bus_arcs_dc][i]; init = 0.0) ==
-                sum(pg[g] for g in ref[:bus_gens][i]; init = 0.0) -
-                sum(l["pd"] for l in loads; init = 0.0) -
-                sum(s["gs"] for s in shunts; init = 0.0) * vm[i]^2
-            )
-        end
+        # Keep the AC active-power balance at the expected demand for every
+        # bus. The quantile constraints below then bound the allowed mismatch
+        # around this physically balanced operating point. Omitting this
+        # equality at all uncertain buses makes the model degenerate when the
+        # experiment marks demand at every load bus as uncertain.
+        @constraint(model,
+            sum(p[a] for a in ref[:bus_arcs][i]; init = 0.0) +
+            sum(p_dc[a] for a in ref[:bus_arcs_dc][i]; init = 0.0) ==
+            sum(pg[g] for g in ref[:bus_gens][i]; init = 0.0) -
+            sum(l["pd"] for l in loads; init = 0.0) -
+            sum(s["gs"] for s in shunts; init = 0.0) * vm[i]^2
+        )
 
         # Deterministic reactive balance at every bus; shunts remain included.
         @constraint(model,
@@ -253,8 +254,29 @@ F = @expression(model,
         end
         
 
-   # Show Ipopt's diagnostic output.
-   set_optimizer_attribute(model, "print_level", 5)
+    # Optional system-level demand reserve chance constraint. Under the
+    # experiment's documented single-slack recourse policy, the reference-bus
+    # generators absorb the aggregate active-demand deviation. The caller
+    # supplies the lower/upper quantiles of that deviation in p.u.
+    if system_reserve_bounds !== nothing
+        for bus_id in keys(ref[:ref_buses])
+            slack_gens = ref[:bus_gens][bus_id]
+            isempty(slack_gens) && error("Reference bus $bus_id has no active generator")
+            pg_slack = sum(pg[g] for g in slack_gens; init=0.0)
+            pmin_slack = sum(ref[:gen][g]["pmin"] for g in slack_gens; init=0.0)
+            pmax_slack = sum(ref[:gen][g]["pmax"] for g in slack_gens; init=0.0)
+            @constraint(model,
+                pg_slack + system_reserve_bounds["upper_delta"] <= pmax_slack
+            )
+            @constraint(model,
+                pg_slack + system_reserve_bounds["lower_delta"] >= pmin_slack
+            )
+        end
+    end
+
+
+   # Set OPF_PRINT_LEVEL=5 for Ipopt diagnostics; default to quiet experiment runs.
+   set_optimizer_attribute(model, "print_level", parse(Int, get(ENV, "OPF_PRINT_LEVEL", "0")))
 
    optimize!(model)
 
@@ -267,6 +289,7 @@ result = Dict{Symbol, Any}(
     :status => termination_status(model),
     :objective => nothing,
     :pg => nothing,
+    :qg => nothing,
     :vm => nothing,
     :va => nothing
 )
@@ -277,6 +300,7 @@ if result[:status] in (JuMP.MOI.OPTIMAL, JuMP.MOI.LOCALLY_SOLVED)
 
     # Active power for each generator.
     result[:pg] = Dict(id => value(pg[id]) for id in keys(ref[:gen]))
+    result[:qg] = Dict(id => value(qg[id]) for id in keys(ref[:gen]))
 
     # Voltage magnitude and angle for each bus.
     result[:vm] = Dict(i => value(vm[i]) for i in keys(ref[:bus]))

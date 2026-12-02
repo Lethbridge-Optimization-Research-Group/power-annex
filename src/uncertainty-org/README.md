@@ -91,7 +91,8 @@ These numbers illustrate the structure; they are not prescribed inputs.
   the user supplies lower and upper truncation limits.
 
 - `bus_epsilon[bus_id]`: Stores power tolerances `"p_minus"` and
-  `"p_plus"` in p.u. For the current experiment, both are fixed at 1.0.
+  `"p_plus"` in p.u. The one-load case118 experiment fixes both at 1.5;
+  see its report for that setting and its rationale.
 
 ## Probabilities and Results
 

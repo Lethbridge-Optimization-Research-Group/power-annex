@@ -273,6 +273,8 @@ sigma_pd = (load_sigma_percent / 100) * abs(ref[:load][d]["pd"])
 
 sigma_percentages = 10.0:10.0:50.0
 costs = Float64[]
+# Store each successful sigma run for later comparison.
+results_by_sigma = Dict()
 
 # 6. Choose Confidence and Tail Split
 ###############################################################################
@@ -410,15 +412,27 @@ bus_epsilon = Dict(
 
 println("Active net-injection bounds: ", (a1, a2))
 ###############################################################################
+###############################################################################
 # 18. Initialize and Solve the Model
 ###############################################################################
 
-# Use a fresh model for this experiment.
+# Create a fresh model for the current sigma.
 model = init_ac_cc()
-result = solve_model_ccac!(model, ref, uncertainty, bus_bounds, bus_epsilon)
+
+# Solve the model.
+result = solve_model_ccac!(
+    model, ref, uncertainty, bus_bounds, bus_epsilon
+)
+
+# Save the successful result for comparing all generators later.
+if result[:objective] !== nothing
+    results_by_sigma[gen_sigma_percent] = result
+end
 
 
+# Save the cost for plotting; use NaN if the solve failed.
 push!(costs, isnothing(result[:objective]) ? NaN : result[:objective])
+
 ###############################################################################
 ###############################################################################
 # 19. Print Cost and Comparison-Bus Results
@@ -458,5 +472,74 @@ end
 
 ###############################################################################
 end # Close generation sigma loop
+##ass-2
+using Serialization # Load the saving tool.
+
+saved_file = joinpath(@__DIR__, "assignment1_results.jls") # Save beside test1.jl.
+
+serialize(saved_file, (data, results_by_sigma, pg_star, sigma_pd, uncertain_gen_ids, uncertain_load_ids)) # Save the results and settings.
+
+println("Results saved to: ", saved_file) # Confirm the file location.
+
+
+test_sigma = 10.0 # Start by testing the plan made with 10% generator sigma.
+
+planned_result = results_by_sigma[test_sigma] # Get the saved solution for this sigma.
+
+planned_pg = Dict() # Create a dictionary for conventional generators' planned outputs.
+
+for (g, pg_value) in planned_result[:pg] # Read each generator ID and its optimized PG.
+    g in uncertain_gen_ids && continue # Skip the uncertain renewable generator.
+    planned_pg[g] = pg_value # Store this conventional generator's planned PG.
+end # Finish collecting the planned outputs.
+
+println("Selected sigma: ", test_sigma, "%") # Show which plan we selected.
+
+println("Planned PG values: ", planned_pg) # Show generator IDs and planned outputs in p.u.
+
+
+
+# Compare each sigma with the previous one.
+for k in 2:length(sigma_percentages)
+    show_generator_changes(
+        ref, results_by_sigma, uncertain_gen_ids,
+        sigma_percentages[k - 1], sigma_percentages[k]
+    )
+end
+
+# Save PG changes, largest to smallest, for each sigma step.
+file_path = joinpath(@__DIR__, "generator_changes.csv")
+
+open(file_path, "w") do file
+    println(file, "sigma_before,sigma_after,generator,bus,change_pg,change_cost")
+
+    for k in 2:length(sigma_percentages)
+        a, b = sigma_percentages[k-1], sigma_percentages[k]
+
+        # Compare only successful runs.
+        haskey(results_by_sigma, a) &&
+        haskey(results_by_sigma, b) || continue
+
+        changes = compare_generator_costs(
+            ref, results_by_sigma[a], results_by_sigma[b],
+            uncertain_gen_ids
+        )
+
+        # Rank by PG increase.
+        order = sort(collect(keys(changes));
+                     by = g -> -changes[g].change_pg)
+
+        for g in order
+            c = changes[g]
+            println(file, join(
+                (a, b, g, c.bus, c.change_pg, c.change_cost), ","
+            ))
+        end
+    end
+end
+
+println("Saved to: ", file_path)
+
+
 
 include(joinpath(@__DIR__, "/Users/shidratulmuntaha/power-annex/src/uncertainty-org/B-plot.jl"))

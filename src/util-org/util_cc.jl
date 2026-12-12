@@ -232,3 +232,61 @@ function net_quantile(generation, demand, probability)
 
     return (low + high) / 2
 end
+
+# Calculate one generator's cost after solving.
+function calculate_generator_cost(gen, pg)
+    c2, c1, c0 = gen["cost"]
+    return c2 * pg^2 + c1 * pg + c0
+end
+
+# Store every conventional generator's changes between two sigma runs.
+function compare_generator_costs(ref, before, after, uncertain_gen_ids)
+    changes = Dict()
+
+    for (g, gen) in ref[:gen]
+        # Skip the selected uncertain renewable generator.
+        g in uncertain_gen_ids && continue
+
+        # Use optimized outputs from the two saved runs.
+        pg_before = before[:pg][g]
+        pg_after = after[:pg][g]
+
+        # Store the changes under this generator's ID.
+        changes[g] = (
+            bus = gen["gen_bus"],
+            change_pg = pg_after - pg_before,
+            change_cost =
+                calculate_generator_cost(gen, pg_after) -
+                calculate_generator_cost(gen, pg_before)
+        )
+    end
+##Returns the dictionary containing all the calculated changes
+
+    return changes
+end
+
+# Print generators from largest Pg increase to smallest
+##results is results_by_sigma dictionary
+
+function show_generator_changes(ref, results, uncertain_ids, a, b)
+    if !haskey(results, a) || !haskey(results, b)
+        println("Missing successful result for $a% or $b%.")
+        return
+    end
+
+    changes = compare_generator_costs(
+        ref, results[a], results[b], uncertain_ids
+    )
+
+    println("\nSigma: $a% → $b%")
+
+    for g in sort(collect(keys(changes));
+                  by = g -> (-changes[g].change_pg, g))
+        println("Generator ", g, " => ", changes[g])
+    end
+end
+
+# Calculate conventional generators' operating cost for a solved schedule.
+function operating_cost(data, result, generator_ids)
+    return sum(calculate_generator_cost(data["gen"][string(g)], result["solution"]["gen"][string(g)]["pg"]) for g in generator_ids) # Add their costs.
+end # Finish the function.result is a dictionary returned by PowerModels after the solve
